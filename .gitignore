@@ -1,0 +1,36 @@
+node_modules/
+.next/
+out/
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+supabase/.temp/
+
+# Private project notes, AI prompts and local tools
+PROJECT.md
+AGENTS.md
+.codex/
+.agents/
+private/
+internal/
+prompts/
+*prompt*.md
+*prompt*.txt
+*prompt*.json
+*prompt*.yaml
+*prompt*.yml
+*prompt*.ts
+
+# Local credentials and personal test photos
+secrets/
+credentials/
+*.pem
+*.key
+*.p12
+*.pfx
+*.local.json
+test-photos/
+personal-photos/
+KakaoTalk_*.jpg
+KakaoTalk_*.png
