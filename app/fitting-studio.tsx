@@ -8,14 +8,42 @@ import CustomColorSheet, { customHex } from "./custom-color-sheet";
 import type { CustomNail } from "./custom-color-sheet";
 import ReferencePicker from "./reference-picker";
 import { paintNails } from "../lib/fitting";
+import { planAiFinish } from "../lib/ai-finish-plan";
 import type { NailMask, NailShape, NailFinish, NailArt } from "../lib/fitting";
 
 const fingerNames = ["엄지", "검지", "중지", "약지", "새끼"];
+const monthlyPhoto = (name: string) => (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/examples/monthly-" + name + ".png";
+const monthlyCategories = ["전체", "인기", "뉘앙스", "프렌치", "글램", "러블리", "힙·키치", "캐릭터"];
+const monthlyDesigns: { name: string; color: string; art: NailArt; categories: string[]; thumbnail?: string; accents?: Partial<Record<number, NailArt>> }[] = [
+  { name: "시럽 리본 뉘앙스", color: "#e9afa9", art: "ribbon", categories: ["인기", "뉘앙스", "러블리"], thumbnail: monthlyPhoto("syrup-ribbon"), accents: { 1: "glitter", 2: "ribbon", 3: "marble" } },
+  { name: "로즈 스타 글로우", color: "#bf7887", art: "glitter", categories: ["인기", "글램", "러블리"], thumbnail: monthlyPhoto("rose-star"), accents: { 0: "gradient", 1: "glitter", 3: "glitter", 4: "glitter" } },
+  { name: "버건디 실버 마블", color: "#75152f", art: "glitter", categories: ["인기", "글램", "뉘앙스"], thumbnail: monthlyPhoto("burgundy-silver"), accents: { 0: "glitter", 1: "marble", 2: "glitter", 3: "gradient", 4: "glitter" } },
+  { name: "민트 도트 뉘앙스", color: "#a7d8cd", art: "glitter", categories: ["뉘앙스", "글램", "힙·키치"], thumbnail: monthlyPhoto("mint-dot"), accents: { 1: "glitter", 3: "marble" } },
+  { name: "로즈 펄 프렌치", color: "#efd0d5", art: "french", categories: ["인기", "프렌치", "러블리"],
+    thumbnail: (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/examples/monthly-rose-pearl-french.png" },
+  { name: "플럼 오로라", color: "#946381", art: "glitter", thumbnail: monthlyPhoto("plum"), categories: ["인기", "글램"], accents: { 0: "glitter", 2: "glitter", 4: "glitter" } },
+  { name: "피치 선셋", color: "#e6a086", art: "gradient", thumbnail: monthlyPhoto("peach"), categories: ["뉘앙스", "러블리"] },
+  { name: "블루 미스트 프렌치", color: "#a7c7de", art: "french", thumbnail: monthlyPhoto("blue"), categories: ["프렌치", "힙·키치"], accents: { 0: "french", 1: "french", 2: "glitter", 3: "french", 4: "french" } },
+  { name: "체리 벨벳", color: "#9a294a", art: "ribbon", thumbnail: monthlyPhoto("cherry"), categories: ["글램", "러블리"], accents: { 1: "glitter", 3: "ribbon" } },
+  { name: "라일락 마블", color: "#c1a8d5", art: "marble", thumbnail: monthlyPhoto("lilac"), categories: ["뉘앙스", "힙·키치"], accents: { 0: "marble", 2: "marble", 4: "marble" } },
+  { name: "샴페인 글로우", color: "#d7b28d", art: "glitter", thumbnail: monthlyPhoto("champagne"), categories: ["인기", "글램"] },
+];
 const artPhoto = (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/examples/point-art-photo.png";
 const nailLabel = (mask: NailMask, index: number) => fingerNames[mask.finger ?? -1] ?? `미확인 손톱 ${index + 1}`;
 
 const artNames: Record<NailArt, string> = { none: "베이스", french: "펄 프렌치", glitter: "오로라 글리터", ribbon: "미니 리본", marble: "로즈 마블", gradient: "핑크 그라데이션" };
 const artTile = { none:[0,0], french:[1,0], glitter:[2,0], ribbon:[0,1], marble:[1,1], gradient:[2,1] } as const;
+
+function DesignFan({ thumbnails }: { thumbnails: readonly { src: string; position?: string }[] }) {
+  return (
+    <span aria-hidden="true" className="design-choice-fan">
+      {thumbnails.slice(0, 3).map(({ src, position }, index) => (
+        <span className="design-choice-thumb" key={index}
+          style={{ backgroundImage: `url("${src}")`, backgroundSize: position ? "300% 200%" : "cover", backgroundPosition: position ?? "center" }} />
+      ))}
+    </span>
+  );
+}
 
 const colors = [
   ["투명", "transparent"], ["로즈 베이지", "#d99d97"],
@@ -40,6 +68,13 @@ export default function FittingStudio() {
   const [art, setArt] = useState<NailArt>("none");
   const [completed, setCompleted] = useState<ImageData | null>(null);
   const [artStep, setArtStep] = useState(false);
+  const [chooseDesignMode, setChooseDesignMode] = useState(true);
+  const [monthly, setMonthly] = useState(false);
+  const [monthlyExpanded, setMonthlyExpanded] = useState(false);
+  const [monthlyCategory, setMonthlyCategory] = useState("전체");
+  const [monthlyLoading, setMonthlyLoading] = useState(false);
+  const monthlyDrag = useRef<number | null>(null);
+  const [designDraft, setDesignDraft] = useState<number | null>(null);
   const [ready, setReady] = useState(false);
   const [masks, setMasks] = useState<NailMask[]>([]);
   const [customOpen, setCustomOpen] = useState(false);
@@ -70,6 +105,8 @@ export default function FittingStudio() {
 
   const colorRevealStart = useRef<number | null>(null);
 
+  const designChoice = ready && chooseDesignMode && !busy && masks.length > 0;
+
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
     const source = photo.current;
@@ -79,14 +116,15 @@ export default function FittingStudio() {
     function draw(strength: number) {
       const activeCustom = draftCustom ?? (usingCustom ? custom : null);
       const tone = draftCustom ? customHex(draftCustom) : color;
-      const preview = original && !draftCustom ? source : completed ?? paintNails(source!, masks, tone,
+      const preview = designChoice || (original && !draftCustom) ? source : completed ?? (monthly ? source
+        : paintNails(source!, masks, tone,
         strength * (activeCustom ? activeCustom.density / 100 : 1),
-        extension / 100, shape, !adjustingLength, draftCustom?.finish ?? finish, art, reference, individual ? perNail : null);
+        extension / 100, shape, !adjustingLength, draftCustom?.finish ?? finish, art, reference, individual ? perNail : null));
       ctx.putImageData(preview!, 0, 0);
     }
 
     const start = colorRevealStart.current;
-    if (start === null || original || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (designChoice || start === null || original || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       draw(1);
       return;
     }
@@ -100,12 +138,14 @@ export default function FittingStudio() {
     draw(0);
     frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
-  }, [ready, masks, color, original, extension, shape, adjustingLength, usingCustom, custom, draftCustom, finish, art, reference, completed, individual, perNail]);
+  }, [ready, masks, color, original, extension, shape, adjustingLength, usingCustom, custom, draftCustom, finish, art, reference, completed, individual, perNail, artStep, monthly, designDraft, designChoice]);
   async function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!file.type.startsWith("image/") || file.size > 20 * 1024 * 1024) {
+    const imageType = file.type.startsWith("image/") || (!file.type || file.type === "application/octet-stream")
+      && /\.(jpe?g|png|webp|heic|heif|avif)$/i.test(file.name);
+    if (!imageType || file.size > 20 * 1024 * 1024) {
       setError("20 MB 이하의 이미지 파일을 선택해 주세요.");
       return;
     }
@@ -137,6 +177,11 @@ export default function FittingStudio() {
       setExtension(20);
       setCompleted(null);
       setArtStep(false);
+      setChooseDesignMode(true);
+      setMonthly(false);
+      setMonthlyCategory("전체");
+      setMonthlyExpanded(false);
+      setDesignDraft(null);
       setIndividual(false);
       setTargets([]);
       setPerNail({});
@@ -147,9 +192,14 @@ export default function FittingStudio() {
       setOriginal(false);
       setReady(true);
       try {
-        const nextPaint = () => new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        );
+        const nextPaint = () => new Promise<void>((resolve) => {
+          // 카메라에서 돌아올 때 브라우저가 화면 갱신을 늦춰도 인식을 시작한다.
+          const fallback = window.setTimeout(resolve, 250);
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.clearTimeout(fallback);
+            resolve();
+          }));
+        });
         setScanning(true);
         await nextPaint();
         const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -167,9 +217,8 @@ export default function FittingStudio() {
         setMasks(found);
         setDetected(found.length);
         if (found.length) detectedTimer.current = setTimeout(() => setDetected(null), 1500);
-        if (!found.length) setError("손톱을 자동으로 찾지 못했어요. 사진을 바꾸거나 손톱 위를 드래그해 주세요.");
       } catch {
-        if (version === uploadVersion.current) setError("자동 인식을 실행할 수 없어요. 손톱 위를 드래그해 직접 맞춰 주세요.");
+        if (version === uploadVersion.current) setError("자동 인식을 실행할 수 없어요.");
       }
     } catch {
       if (version === uploadVersion.current) setError("사진을 열 수 없어요. JPEG, PNG 또는 WebP 사진으로 다시 시도해 주세요.");
@@ -185,6 +234,34 @@ export default function FittingStudio() {
     setError("");
   }
 
+  function designAccents(design: (typeof monthlyDesigns)[number]) {
+    const accents = design.accents;
+    if (!accents) return null;
+    return Object.fromEntries(masks.flatMap((mask, index) => {
+      const art = mask.finger === undefined ? undefined : accents[mask.finger];
+      return art ? [[index, art]] : [];
+    }));
+  }
+
+  async function applyMonthlyDesign() {
+    const source = photo.current;
+    if (designDraft === null || !source || monthlyLoading) return;
+    const design = monthlyDesigns[designDraft];
+    const accents = designAccents(design);
+    setMonthlyLoading(true);
+    setOriginal(false);
+    setError("");
+    try {
+      await new Promise(resolve => window.setTimeout(resolve, 120));
+      setCompleted(paintNails(source, masks, design.color, 1, 0, "natural", true,
+        design.art === "ribbon" ? "syrup" : "solid", accents ? "none" : design.art, null, accents));
+    } catch {
+      setError("디자인을 입히지 못했어요. 다시 시도해 주세요.");
+    } finally {
+      setMonthlyLoading(false);
+    }
+  }
+
   function completePreview() {
     const source = photo.current;
     if (!source || !masks.length) return;
@@ -196,7 +273,7 @@ export default function FittingStudio() {
     window.scrollTo(0, 0);
   }
 
-  function saveResult() {
+  function saveResult(share = false) {
     if (!completed) return;
     const target = document.createElement("canvas");
     target.width = completed.width;
@@ -204,8 +281,15 @@ export default function FittingStudio() {
     const context = target.getContext("2d");
     if (!context) { setError("이미지를 저장하지 못했어요."); return; }
     context.putImageData(completed, 0, 0);
-    target.toBlob((blob) => {
+    target.toBlob(async (blob) => {
       if (!blob) { setError("이미지를 저장하지 못했어요."); return; }
+      if (share) {
+        const files = [new File([blob], "nail-fitting.png", { type: "image/png" })];
+        if (!navigator.canShare?.({ files })) { setError("이 브라우저에서는 바로 공유할 수 없어요. 결과를 저장해 공유해 주세요."); return; }
+        try { await navigator.share({ files }); }
+        catch (error) { if (!(error instanceof DOMException && error.name === "AbortError")) setError("결과를 공유하지 못했어요."); }
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -236,42 +320,83 @@ export default function FittingStudio() {
     setError("");
   }
 
+  function returnToDesignChoice() {
+    setChooseDesignMode(true);
+    setArtStep(false);
+    setMonthly(false);
+    setDesignDraft(null);
+    setOriginal(false);
+  }
+
+  function goBack() {
+    if (monthlyLoading) return;
+    if (monthly) { backFromResult(); setMonthlyExpanded(false); returnToDesignChoice(); }
+    else if (completed) backFromResult();
+    else if (monthly || !artStep && !chooseDesignMode && masks.length) returnToDesignChoice();
+    else if (artStep) setArtStep(false);
+    else returnToPhotos();
+  }
+
   return (
-    <main className={ready ? "mx-auto max-w-lg nail-fitting-surface px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6" : "mx-auto max-w-xl px-5 pb-12 pt-14 sm:px-8"}>
-      <header className={ready ? "grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1" : ""}>
-        {ready && <button type="button" aria-label="사진 선택으로 돌아가기" disabled={busy} onClick={() => completed ? backFromResult() : artStep ? setArtStep(false) : returnToPhotos()} className="min-h-11 justify-self-start px-2 text-xl">←</button>}
-        {!ready && <p className="inline-block rounded-lg bg-[#f8e3e8] px-3 py-1.5 text-xs font-bold text-[#9d3857]">AI 네일 피팅</p>}
-        <h1 className={ready ? "text-xl font-semibold tracking-tight" : "mt-3 text-[clamp(2rem,8vw,2.75rem)] leading-[1.12] font-bold tracking-[-0.045em]"}>{ready ? (completed ? "네일 피팅 완성" : artStep ? "아트 고르기" : "손톱 크기 · 컬러") : "내 손에 미리 입혀볼까요?"}</h1>
-        {ready && <button type="button" disabled={busy} onClick={() => input.current?.click()} className="min-h-11 justify-self-end px-2 text-xs font-medium text-[#84334e] disabled:opacity-60">{busy ? "사진 여는 중…" : "사진 바꾸기"}</button>}
+    <main className={monthly ? "design-choice nail-monthly" : designChoice ? "design-choice" : ready ? "mx-auto max-w-lg nail-fitting-surface px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6" : "nail-entry"}>
+      <header className={designChoice || monthly ? "design-choice-header grid grid-cols-[1fr_auto_1fr] items-center gap-2" : ready ? "grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1" : ""}>
+        {ready && <button type="button" aria-label="이전 화면" disabled={busy} onClick={goBack} className="min-h-11 justify-self-start px-2 text-xl">←</button>}
+        {ready && <h1 className={designChoice || monthly ? "text-[18px] font-bold tracking-tight" : "text-xl font-semibold tracking-tight"}>{monthly ? "이달의 디자인" : completed ? "네일 피팅 완성" : artStep ? "아트 고르기" : chooseDesignMode && masks.length ? "디자인 고르기" : "손톱 크기 · 컬러"}</h1>}
+        {monthly ? <button type="button" aria-label="디자인 전체보기" aria-expanded={monthlyExpanded} disabled={monthlyLoading}
+          className="nail-glass nail-press grid size-11 place-items-center justify-self-end !border-[#E5E7EB]" onClick={() => setMonthlyExpanded(!monthlyExpanded)}>
+          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4">{[3,11].flatMap(x => [3,11].map(y => <rect key={x+":"+y} x={x} y={y} width="6" height="6" rx="1.4" />))}</svg>
+        </button> : ready && <button type="button" disabled={busy} aria-haspopup="dialog" aria-label="사진 바꾸기"
+          onClick={() => photoSourceDialog.current?.showModal()}
+          className={`grid size-11 place-items-center justify-self-end rounded-full border disabled:opacity-60 ${designChoice ? "border-[#e5e7eb] bg-white/70 text-[#111111]" : "border-[#ead1da] bg-[#fff7fa] text-[#84334e] shadow-sm"}`}>
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 5.5 9.5 3.5h5L16 5.5h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z" />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+        </button>}
       </header>
-      {!ready && <p className="mt-4 text-base leading-relaxed text-[#655d61]">손 사진 한 장으로 바로 테스트해 보세요.</p>}
 
       <input ref={input} type="file" accept="image/*" className="hidden" onChange={choosePhoto} />
       <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={choosePhoto} />
       <dialog ref={photoSourceDialog} aria-labelledby="photo-source-title" aria-describedby="photo-source-guide"
-        className="fixed inset-x-0 bottom-0 top-auto m-0 mx-auto w-full max-w-md rounded-t-3xl bg-white px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[#392a31] shadow-2xl backdrop:bg-black/40">
-        <div className="flex items-center justify-between gap-3">
-          <h2 id="photo-source-title" className="text-lg font-bold">손 사진 가져오기</h2>
-          <form method="dialog"><button className="min-h-11 rounded-full px-3 text-sm text-[#65545b]">닫기</button></form>
+        className="nail-photo-dialog fixed inset-x-0 bottom-0 top-auto z-50 m-0 mx-auto max-h-[100dvh] w-full max-w-lg overflow-y-auto rounded-t-[28px] bg-white px-6 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] text-[#111111] shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-sm">
+        <div aria-hidden="true" className="mx-auto mb-3 h-1 w-10 rounded-full bg-neutral-200" />
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 id="photo-source-title" className="text-[18px] font-bold tracking-tight">손 사진 가져오기</h2>
+          <form method="dialog">
+            <button type="submit" className="flex min-h-11 cursor-pointer items-center gap-1 rounded-lg px-2 text-sm text-[#8e8e93] hover:text-[#555]">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8"/></svg>
+              닫기
+            </button>
+          </form>
         </div>
-        <p id="photo-source-guide" className="mb-4 rounded-xl bg-[#fff2f5] px-3 py-3 text-sm leading-relaxed">
-          입혀보고 싶은 손톱이 화면 안에 잘 보이게 찍어 주세요. 여러 손톱을 찍을 땐 손가락을 살짝 벌려 주세요.
-        </p>
-        <div className="grid gap-2">
-          <button type="button" className="min-h-12 rounded-xl bg-[#84334e] px-4 font-semibold text-white"
-            onClick={() => { photoSourceDialog.current?.close(); cameraInput.current?.click(); }}>카메라로 찍기</button>
-          <button type="button" className="min-h-12 rounded-xl bg-[#f4e9ec] px-4 font-semibold text-[#754d59]"
-            onClick={() => { photoSourceDialog.current?.close(); input.current?.click(); }}>앨범에서 고르기</button>
+        <div id="photo-source-guide" className="mb-5 flex items-start gap-2.5 rounded-2xl border border-[#F2E1E4] bg-[#FDF5F6] p-4">
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="mt-0.5 shrink-0 text-[#9E4B64]"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01" strokeLinecap="round"/></svg>
+          <p className="text-[13px] leading-[1.5] font-medium break-keep text-[#4A4A4A]">
+            <span className="block">입혀보고 싶은 손톱이 화면 안에 잘 보이게 찍어 주세요.</span>
+            <span className="block">여러 손톱을 찍을 땐 손가락을 살짝 벌려 주세요.</span>
+          </p>
+        </div>
+        <div className="grid gap-3">
+          <button type="button" className="nail-press flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#191517] px-4 font-semibold text-white hover:bg-[#252023]"
+            onClick={() => { photoSourceDialog.current?.close(); cameraInput.current?.click(); }}>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M8 5.5 9.5 3.5h5L16 5.5h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            카메라로 찍기
+          </button>
+          <button type="button" className="nail-press flex h-14 w-full items-center justify-center gap-2 rounded-2xl border border-[#E5E5EA] bg-[#F5F5F7] px-4 font-semibold text-[#111111] hover:bg-[#ECECEF]"
+            onClick={() => { photoSourceDialog.current?.close(); input.current?.click(); }}>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
+            앨범에서 고르기
+          </button>
         </div>
       </dialog>
-      <section className={`${ready ? "mt-3" : "mt-7"} relative overflow-hidden ${ready ? "nail-preview-frame rounded-[22px]" : ""}`}>
+      <section className={designChoice || monthly ? "design-choice-photo relative overflow-hidden" : ready ? "nail-preview-frame relative mt-3 overflow-hidden rounded-[22px]" : "nail-entry-hero"}>
         <canvas
           ref={canvas}
           hidden={!ready}
-          className={ready ? "mx-auto block aspect-square w-full object-cover object-top" : "hidden"}
+          className={designChoice || monthly ? "absolute inset-0 block h-full w-full" : ready ? "mx-auto block aspect-square w-full object-cover object-top" : "hidden"}
           aria-label="손 사진 및 네일 미리보기"
         />
-        {ready && artStep && !completed && individual && !original && !reference && photo.current && (
+        {ready && artStep && !completed && !monthly && individual && !original && !reference && photo.current && (
           <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-label="손톱 선택"
             viewBox={`0 0 ${photo.current.width} ${photo.current.height}`} preserveAspectRatio="xMidYMin slice">
             {masks.map((mask, i) => {
@@ -288,49 +413,170 @@ export default function FittingStudio() {
             })}
           </svg>
         )}
-        {ready && (
+        {ready && !designChoice && (!monthly || (completed && !monthlyLoading)) && (
             <button type="button" disabled={!masks.length || busy} aria-pressed={original}
               onClick={() => setOriginal(!original)}
-              className="absolute bottom-3 left-3 z-10 inline-flex min-h-11 items-center gap-2 rounded-full bg-white/90 px-4 text-sm font-semibold text-[#392a31] shadow-sm disabled:opacity-40">
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"><path d="M8 2v12M6 4H3.5A1.5 1.5 0 0 0 2 5.5v5A1.5 1.5 0 0 0 3.5 12H6m4-8h2.5A1.5 1.5 0 0 1 14 5.5v5a1.5 1.5 0 0 1-1.5 1.5H10"/></svg>
+              className={`absolute z-10 inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold shadow-sm disabled:opacity-40 ${monthly ? "nail-glass nail-press bottom-9 left-4 text-[#111]" : "bottom-3 left-3 bg-white/90 text-[#392a31]"}`}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={designChoice ? "m16 3 4 4-4 4M20 7H4m4 6-4 4 4 4m-4-4h16" : "M12 3v18M9 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h4m6-12h4a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-4"}/></svg>
               {original ? (completed ? "완성 보기" : "피팅 보기") : "원본 비교"}
             </button>
         )}
+        {monthlyLoading && <div role="status" className="nail-monthly-loading"><span>손톱에 입히는 중…</span></div>}
         {ready && busy && (
           <div className="pointer-events-none absolute inset-0" role="status">
             {scanning && <div className="nail-scan-track"><div className="nail-scan-line" /></div>}
             <span className="absolute left-3 top-3 rounded-full bg-black/75 px-3 py-1 text-sm text-white">{scanning ? "사진 스캔 중…" : "손톱을 찾는 중…"}</span>
           </div>
         )}
-        {ready && !busy && detected !== null && detected > 0 && (
+        {ready && !monthly && !designChoice && !busy && detected !== null && detected > 0 && (
           <span role="status" className="nail-result-enter pointer-events-none absolute left-3 top-3 rounded-full bg-black/75 px-3 py-1 text-sm text-white">자동 인식 {detected}개</span>
         )}
         {!ready && (
-          <div className="mx-auto max-w-sm">
-            <div role="img" aria-label="로즈 컬러를 입힌 다섯 손가락 예시"
-              className="nail-mode-art overflow-hidden rounded-[22px]" data-count="5" />
-            <button type="button" disabled={busy} aria-haspopup="dialog"
-              onClick={() => photoSourceDialog.current?.showModal()}
-              className="mt-4 min-h-13 w-full rounded-2xl bg-linear-to-r from-[#994560] to-[#b45a73] px-5 font-semibold text-white shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#84334e] disabled:opacity-60">
-              {busy ? "사진 여는 중…" : "내 손에 입혀보기"}
-            </button>
-          </div>
+          <>
+            <div role="img" aria-label="로즈 컬러를 입힌 다섯 손가락 예시" className="nail-entry-image" />
+          </>
         )}
       </section>
-      {error && <p role="alert" className="mt-3 text-sm text-[#96364b]">{error}</p>}
+      {!ready && (
+          <section className="nail-mobile-sheet" aria-labelledby="nail-entry-title">
+            <span className="nail-mobile-badge">
+              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c1.2 6 4 8.8 10 10-6 1.2-8.8 4-10 10-1.2-6-4-8.8-10-10 6-1.2 8.8-4 10-10Z"/></svg>
+              AI 네일 피팅
+            </span>
+            <h1 id="nail-entry-title" className="mt-3 text-[clamp(32px,9vw,42px)] leading-[1.06] font-bold tracking-[-0.045em] text-[#111]">내 손에 미리<br />입혀볼까요?</h1>
+            <p className="mt-3 text-sm text-[#6B7280]">손 사진 한 장으로 바로 테스트해 보세요.</p>
+            <button type="button" disabled={busy} aria-haspopup="dialog"
+              onClick={() => photoSourceDialog.current?.showModal()}
+              className="relative mt-6 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#191517] px-8 font-semibold text-white shadow-md transition-transform active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9E4B64] disabled:opacity-60 motion-reduce:transition-none">
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M8 5.5 9.5 3.5h5L16 5.5h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+              {busy ? "사진 여는 중…" : "내 손에 입혀보기"}
+              <span aria-hidden="true">→</span>
+            </button>
+            {error && <p role="alert" className="mt-3 text-sm text-[#96364b]">{error}</p>}
+          </section>
+      )}
+      {ready && error && <p role="alert" className="mt-3 text-sm text-[#96364b]">{error}</p>}
 
       {ready && (
         <>
-          {completed ? (
+          {monthly ? (
+            <section aria-label="이달의 디자인 목록" aria-busy={monthlyLoading}
+              className={`nail-mobile-sheet nail-monthly-sheet ${monthlyExpanded ? "nail-monthly-sheet--expanded" : ""}`}>
+              <button type="button" aria-label={monthlyExpanded ? "목록 접기" : "목록 펼치기"} aria-expanded={monthlyExpanded} disabled={monthlyLoading}
+                className="mx-auto grid h-8 w-18 touch-none place-items-center"
+                onPointerDown={event => { monthlyDrag.current = event.clientY; event.currentTarget.setPointerCapture(event.pointerId); }}
+                onPointerUp={event => { if (monthlyDrag.current !== null && Math.abs(event.clientY - monthlyDrag.current) > 24) {
+                  setMonthlyExpanded(event.clientY < monthlyDrag.current); return;
+                } monthlyDrag.current = null; }}
+                onClick={() => { if (monthlyDrag.current === null) setMonthlyExpanded(value => !value); monthlyDrag.current = null; }}>
+                <span aria-hidden="true" className="h-1 w-10 rounded-full bg-[#D9D9DD]" />
+              </button>
+              <div className="nail-monthly-fade">
+                <div className="nail-monthly-chips" role="group" aria-label="디자인 분류">
+                  {monthlyCategories.map(item => <button key={item} type="button" disabled={monthlyLoading} aria-pressed={monthlyCategory === item}
+                    onClick={() => setMonthlyCategory(item)}
+                    className="nail-press shrink-0 rounded-full bg-[#F5F5F7] px-4 py-1.5 text-[13px] font-medium whitespace-nowrap text-[#4A4A4A] aria-pressed:bg-[#191517] aria-pressed:text-white">{item}</button>)}
+                </div>
+              </div>
+              <div className={monthlyExpanded ? "min-h-0 overflow-y-auto" : "nail-monthly-fade"}>
+                <div className={monthlyExpanded ? "nail-monthly-cards grid grid-cols-2" : "nail-monthly-cards nail-monthly-carousel"} key={monthlyCategory}>
+                  {monthlyDesigns.map((design, index) => (monthlyCategory === "전체" || design.categories.includes(monthlyCategory)) && (
+                    <button key={design.name} type="button" disabled={monthlyLoading} aria-pressed={designDraft === index}
+                      onClick={() => { if (designDraft !== index) setCompleted(null); setDesignDraft(index); setOriginal(false); setMonthlyExpanded(false); setError(""); }}
+                      className="nail-monthly-card nail-press min-w-0">
+                      <span className="nail-monthly-tips" aria-hidden="true">
+                        {design.thumbnail ? <span className="absolute inset-0 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: `url("${design.thumbnail}")` }} /> :
+                          fingerNames.map((finger, i) => {
+                            const art = design.accents ? design.accents[i] ?? "none" : design.art;
+                            return <span key={finger} className="nail-monthly-tip" style={{ backgroundColor: design.color }}>
+                              {art === "ribbon" ? "⋈" : art === "glitter" ? "✧" : art === "french" ? <span className="nail-monthly-french" /> : art === "marble" ? <span className="nail-monthly-marble" /> : null}
+                            </span>;
+                          })}
+                        {designDraft === index && <span className="nail-monthly-check">✓</span>}
+                      </span>
+                      <span className="nail-monthly-label">{design.name}</span>
+                    </button>
+                  ))}
+                  {monthlyCategory !== "전체" && !monthlyDesigns.some(design => design.categories.includes(monthlyCategory)) &&
+                    <p className="col-span-2 py-8 text-sm text-[#6B7280]">아직 등록된 디자인이 없어요.</p>}
+                </div>
+              </div>
+              <div className="nail-monthly-actions">
+                {completed ? <>
+                  <button type="button" aria-label="결과 공유하기" onClick={() => saveResult(true)} className="nail-press grid size-[52px] shrink-0 place-items-center rounded-2xl border border-[#E5E7EB] bg-[#F5F5F7]">
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-8 4-4 4 4M6 11H4v10h16V11h-2"/></svg>
+                  </button>
+                  <button type="button" onClick={() => saveResult()} className="nail-monthly-cta nail-press">
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg>
+                    결과 저장하기
+                  </button>
+                </> : <button type="button" disabled={designDraft === null || monthlyLoading} onClick={applyMonthlyDesign} className="nail-monthly-cta nail-press">
+                  {monthlyLoading && <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />}
+                  {monthlyLoading ? "적용 중…" : designDraft === null ? "디자인을 선택해 주세요" : "이 디자인 입혀보기"}
+                </button>}
+              </div>
+              {completed && designDraft === 0 && planAiFinish(masks.length) && (
+                <div className="mx-5 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#ead1da] bg-[#fff5f8] px-3 py-2">
+                  <span className="text-sm font-semibold">AI로 자연스럽게 보정</span>
+                  <span className="shrink-0 text-xs text-[#84334e]">준비 중</span>
+                </div>
+              )}
+              {error && <p role="alert" className="px-5 pt-2 text-sm text-[#96364b]">{error}</p>}
+            </section>
+          ) : completed ? (
             <section className="nail-options-card mt-4 rounded-[22px] p-4" aria-label="완성 결과">
               <h2 className="text-lg font-bold">내 손에 입힌 네일</h2>
               <p className="mt-1 text-sm text-[#655d61]">사진 위 원본 비교로 전후를 확인해 보세요.</p>
               <div className="mt-4 grid grid-cols-[1fr_2fr] gap-2">
                 <button type="button" onClick={backFromResult}
                   className="min-h-11 rounded-xl bg-[#f4e9ec] px-3 text-sm font-semibold text-[#754d59]">아트 다시 고르기</button>
-                <button type="button" onClick={saveResult}
-                  className="nail-next-button min-h-11 rounded-xl px-3 text-sm font-bold text-white">이미지 저장</button>
+                <button type="button" onClick={() => saveResult()}
+                  className="nail-next-button min-h-11 rounded-xl px-3 text-sm font-bold text-white">2D 결과 저장 (PNG)</button>
               </div>
+              <section className="mt-4 rounded-2xl border border-[#ead1da] bg-linear-to-br from-[#fff5f8] to-white p-4" aria-labelledby="ai-finish-title">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 id="ai-finish-title" className="text-sm font-bold text-[#392a31]">AI로 자연스럽게 보정</h3>
+                  <span className="shrink-0 rounded-full bg-[#f5e5eb] px-2 py-1 text-xs font-semibold text-[#84334e]">준비 중</span>
+                </div>
+                <p className="mt-2 text-sm leading-relaxed text-[#65545b]">
+                  선택한 컬러와 아트는 유지하고, 손톱 끝의 경계와 광택만 자연스럽게 다듬는 기능이에요.
+                </p>
+              </section>
+            </section>
+          ) : designChoice ? (
+            <section className="nail-mobile-sheet" aria-label="디자인 선택 방식">
+              <h2 className="text-xl leading-tight font-bold tracking-tight">어떤 스타일로 입혀볼까요?</h2>
+              <p className="mt-1 mb-4 text-[13px] text-[#6b7280]">원하는 방식을 선택해 주세요</p>
+              <button type="button" onClick={() => { setChooseDesignMode(false); setMonthly(true); setArtStep(true); setOriginal(false); }}
+                className="design-choice-card nail-press border-[#F0DFE3] bg-[#FCF2F2]">
+                <span className="min-w-0">
+                  <span className="nail-mobile-badge nail-mobile-badge--popular mb-1">인기</span>
+                  <span className="block text-base font-bold">이달의 디자인</span>
+                  <span className="mt-0.5 block text-[12.5px] leading-snug break-keep text-[#6b7280]">시즌 인기 아트 세트 바로 입혀보기</span>
+                </span>
+                <DesignFan thumbnails={([ "none", "ribbon", "french" ] as const).map(art => ({ src: artPhoto, position: `${artTile[art][0] * 50}% ${artTile[art][1] * 100}%` }))} />
+                <span aria-hidden="true" className="text-xl text-[#191517]">›</span>
+              </button>
+              <button type="button" onClick={() => { setChooseDesignMode(false); setOriginal(false); }}
+                className="design-choice-card nail-press mt-3 border-[var(--nail-border)] bg-white">
+                <span className="min-w-0">
+                  <span className="block text-base font-bold">직접 꾸미기</span>
+                  <span className="mt-0.5 block whitespace-nowrap text-[12.5px] leading-snug text-[#6b7280]">쉐입·컬러·파츠 커스텀</span>
+                </span>
+                <span aria-hidden="true" className="design-choice-mini">
+                  <span className="flex gap-1">
+                    <svg viewBox="0 0 64 24" className="h-6 w-full rounded-md border border-[#e5e7eb] bg-[#F7F7F8]" fill="none" stroke="#4b4348" strokeWidth="1">
+                      <rect x="8" y="5" width="10" height="14" rx="2" /><path d="M27 14c0-4 4-8 5-10 1 2 5 6 5 10a5 5 0 0 1-10 0Z"/><rect x="46" y="5" width="10" height="14" rx="5"/>
+                    </svg>
+                    <svg viewBox="0 0 24 24" className="size-6 rounded-md border border-[#e5e7eb] bg-[#F7F7F8]" fill="none" stroke="#4b4348" strokeWidth="1.2"><path d="m5 10 3-4h8l3 4-7 8zM5 10h14m-9 0 2 8 2-8-2-4z"/></svg>
+                  </span>
+                  <span className="mt-1 flex justify-between gap-0.5 rounded-full border border-[#e5e7eb] bg-[#F7F7F8] p-1">
+                    {["#f8eee4", "#ecd0d2", "#dcb8aa", "#b98797", "#78304f", "#403536"].map(tone =>
+                      <span key={tone} className="aspect-square flex-1 rounded-full ring-1 ring-black/10" style={{ backgroundColor: tone }} />)}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-xl text-[#191517]">›</span>
+              </button>
             </section>
           ) : artStep ? (
             <section className="nail-options-card mt-4 rounded-[22px] p-4" aria-label="아트 고르기">
@@ -427,12 +673,26 @@ export default function FittingStudio() {
                 className="nail-next-button mt-4 min-h-11 w-full rounded-xl px-3 text-sm font-bold text-white disabled:opacity-50">
                 완성 결과 보기 →
               </button>
-              <button type="button" onClick={() => setArtStep(false)} className="mt-4 min-h-11 w-full rounded-xl bg-[#f4e9ec] font-semibold text-[#754d59]">이전</button>
+              <button type="button" onClick={goBack} className="mt-4 min-h-11 w-full rounded-xl bg-[#f4e9ec] font-semibold text-[#754d59]">모양 · 컬러 수정</button>
             </section>
           ) : (
           <section className="nail-options-card mt-4 rounded-[22px] px-4 py-4" aria-label="네일 피팅 도구">
             <div className="space-y-3">
               <h2 className="text-lg font-bold tracking-tight">쉐입 · 길이 선택</h2>
+              {!busy && !masks.some(mask => mask.direction) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[#ead1da] bg-[#fff5f8] px-3 py-2">
+                  <p role="status" className="min-w-40 flex-1 text-sm leading-relaxed text-[#65545b]">
+                    {masks.length
+                      ? "손톱 방향을 찾지 못했어요. 컬러와 아트는 사용할 수 있지만, 모양과 길이를 바꾸려면 손톱 끝이 잘 보이는 사진이 필요해요."
+                      : "손톱을 찾지 못했어요. 손톱이 잘 보이는 사진으로 다시 시도해 주세요."}
+                  </p>
+                  <button type="button" aria-haspopup="dialog"
+                    onClick={() => photoSourceDialog.current?.showModal()}
+                    className="min-h-11 rounded-lg bg-white px-3 text-sm font-semibold text-[#84334e] ring-1 ring-[#ead1da]">
+                    {masks.length ? "사진 바꾸기" : "사진 다시 선택"}
+                  </button>
+                </div>
+              )}
                 <div className="grid grid-cols-[1.15fr_repeat(4,minmax(0,1fr))] gap-1 text-[clamp(9px,2.7vw,13px)] sm:gap-2" role="group" aria-label="손톱 모양">
                   {([["natural", "현재 모양"], ["round", "라운드"], ["oval", "오벌"], ["almond", "아몬드"], ["square", "스퀘어"]] as const).map(([value, label]) => (
                     <button key={value} type="button" aria-pressed={shape === value}
@@ -498,7 +758,7 @@ export default function FittingStudio() {
               {customOpen && <CustomColorSheet initial={{ ...custom, finish }} onPreview={setDraftCustom} onClose={() => { setDraftCustom(null); setCustomOpen(false); }}
                 onApply={(draft) => { setCustom(draft); setFinish(draft.finish); setDraftCustom(null); setUsingCustom(true); setColor(customHex(draft)); setOriginal(false); setCustomOpen(false); }} />}
               <div className="grid grid-cols-[1fr_2.2fr] gap-2 border-t border-[#f1e9eb] pt-3">
-                <button type="button" disabled={busy} onClick={returnToPhotos}
+                <button type="button" disabled={busy} onClick={goBack}
                   className="min-h-11 rounded-xl bg-[#f4e9ec] px-2 text-sm font-bold text-[#795a63] disabled:opacity-50">이전</button>
                 <button type="button" disabled={busy || !masks.length} onClick={() => { setOriginal(false); setArtStep(true); }}
                   className="nail-next-button min-h-11 rounded-xl px-2 text-sm font-bold text-white disabled:opacity-50">다음 · 아트 고르기 →</button>
