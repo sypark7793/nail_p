@@ -1,0 +1,5 @@
+project_id = "nail_p"
+
+[functions.ai-finish]
+verify_jwt = true
+entrypoint = "./functions/ai-finish/index.mjs"

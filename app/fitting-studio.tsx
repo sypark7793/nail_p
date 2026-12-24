@@ -9,9 +9,74 @@ import type { CustomNail } from "./custom-color-sheet";
 import ReferencePicker from "./reference-picker";
 import { paintNails } from "../lib/fitting";
 import { planAiFinish } from "../lib/ai-finish-plan";
+import { requestAiFinishPlan } from "../lib/supabase/ai-finish";
+import { editSyrupNails } from "../lib/supabase/ai-finish";
 import type { NailMask, NailShape, NailFinish, NailArt } from "../lib/fitting";
 
 const fingerNames = ["엄지", "검지", "중지", "약지", "새끼"];
+
+function AiFinishEdit({ apply }: { apply: (signal: AbortSignal) => Promise<void> }) {
+  const active = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => () => active.current?.abort(), []);
+  async function run() {
+    if (active.current) return;
+    if (!window.confirm("손 사진과 손톱 마스크를 Supabase를 통해 OpenAI에 보내 보정할까요?")) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 100000);
+    setBusy(true);
+    setMessage("");
+    try {
+      await apply(controller.signal);
+      if (!controller.signal.aborted) setMessage("보정 결과를 저장할 수 있어요.");
+    } catch (error) {
+      setMessage(controller.signal.aborted ? "보정 응답이 늦어졌어요." : error instanceof Error ? error.message : "보정하지 못했어요.");
+    } finally {
+      window.clearTimeout(timeout);
+      active.current = null;
+      setBusy(false);
+    }
+  }
+  return <div><button type="button" disabled={busy} onClick={run} className="min-h-11 px-2 text-xs font-semibold text-[#84334e]">{busy ? "보정 중…" : "AI 보정 실행"}</button>
+    {message && <p role="status" className="text-xs">{message}</p>}
+  </div>;
+}
+
+function AiFinishPlanCheck({ visibleNails }: { visibleNails: number }) {
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function check() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setMessage("");
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const plan = await requestAiFinishPlan(visibleNails, controller.signal);
+      setMessage(`손톱 ${plan.visibleNails}개 · 포인트 최대 ${plan.focalNails}개. 사진은 전송하지 않았어요.`);
+    } catch (error) {
+      setMessage(controller.signal.aborted ? "응답이 늦어졌어요. 다시 시도해 주세요."
+        : error instanceof Error ? error.message : "보정 계획을 확인하지 못했어요.");
+    } finally {
+      window.clearTimeout(timeout);
+      active.current = null;
+      setPending(false);
+    }
+  }
+
+  return <div className="min-w-0">
+    <button type="button" disabled={pending} onClick={check} className="min-h-10 rounded-lg px-2 text-xs font-semibold text-[#84334e] disabled:opacity-60">
+      {pending ? "확인 중…" : "보정 계획 확인 (테스트)"}
+    </button>
+    {message && <p role="status" className="text-xs text-[#65545b]">{message}</p>}
+  </div>;
+}
 const monthlyPhoto = (name: string) => (process.env.NEXT_PUBLIC_BASE_PATH ?? "") + "/examples/monthly-" + name + ".png";
 const monthlyCategories = ["전체", "인기", "뉘앙스", "프렌치", "글램", "러블리", "힙·키치", "캐릭터"];
 const monthlyDesigns: { name: string; color: string; art: NailArt; categories: string[]; thumbnail?: string; accents?: Partial<Record<number, NailArt>> }[] = [
@@ -87,6 +152,30 @@ export default function FittingStudio() {
   const [original, setOriginal] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [waitingForCamera, setWaitingForCamera] = useState(false);
+  useEffect(() => {
+    const field = cameraInput.current;
+    const cancel = () => setWaitingForCamera(false);
+    field?.addEventListener("cancel", cancel);
+    return () => field?.removeEventListener("cancel", cancel);
+  }, []);
+
+  function openCamera() {
+    photoSourceDialog.current?.close();
+    setWaitingForCamera(true);
+    cameraInput.current?.click();
+  }
+
+  async function withPhotoTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+    let timer: number | undefined;
+    try {
+      return await Promise.race([task, new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error(message)), ms);
+      })]);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
   const [scanning, setScanning] = useState(false);
   const [shape, setShape] = useState<NailShape>("oval");
   const [adjustingLength, setAdjustingLength] = useState(false);
@@ -105,7 +194,9 @@ export default function FittingStudio() {
 
   const colorRevealStart = useRef<number | null>(null);
 
-  const designChoice = ready && chooseDesignMode && !busy && masks.length > 0;
+  const scanScreen = ready && chooseDesignMode && (busy || detected !== null && detected > 0);
+  const designChoice = ready && chooseDesignMode && !scanScreen && masks.length > 0;
+  const designLayout = scanScreen || designChoice;
 
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -116,7 +207,7 @@ export default function FittingStudio() {
     function draw(strength: number) {
       const activeCustom = draftCustom ?? (usingCustom ? custom : null);
       const tone = draftCustom ? customHex(draftCustom) : color;
-      const preview = designChoice || (original && !draftCustom) ? source : completed ?? (monthly ? source
+      const preview = designLayout || (original && !draftCustom) ? source : completed ?? (monthly ? source
         : paintNails(source!, masks, tone,
         strength * (activeCustom ? activeCustom.density / 100 : 1),
         extension / 100, shape, !adjustingLength, draftCustom?.finish ?? finish, art, reference, individual ? perNail : null));
@@ -138,9 +229,10 @@ export default function FittingStudio() {
     draw(0);
     frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
-  }, [ready, masks, color, original, extension, shape, adjustingLength, usingCustom, custom, draftCustom, finish, art, reference, completed, individual, perNail, artStep, monthly, designDraft, designChoice]);
+  }, [ready, masks, color, original, extension, shape, adjustingLength, usingCustom, custom, draftCustom, finish, art, reference, completed, individual, perNail, artStep, monthly, designDraft, designChoice, designLayout]);
   async function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    setWaitingForCamera(false);
     event.target.value = "";
     if (!file) return;
     const imageType = file.type.startsWith("image/") || (!file.type || file.type === "application/octet-stream")
@@ -156,7 +248,7 @@ export default function FittingStudio() {
     try {
       const image = new Image();
       image.src = url;
-      await image.decode();
+      await withPhotoTimeout(image.decode(), 12000, "사진을 여는 데 시간이 너무 오래 걸렸어요.");
       if (version !== uploadVersion.current) return;
       const target = canvas.current;
       const context = target?.getContext("2d", { willReadFrequently: true });
@@ -203,8 +295,14 @@ export default function FittingStudio() {
         setScanning(true);
         await nextPaint();
         const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const minimumSweep = reducedMotion ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 950));
-        const result = detectNails(target, photo.current).then(
+        const minimumSweep = (reducedMotion ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 950)))
+          .then(() => { if (version === uploadVersion.current) setScanning(false); });
+        const work = document.createElement("canvas");
+        work.width = target.width;
+        work.height = target.height;
+        work.getContext("2d")?.putImageData(photo.current, 0, 0);
+        const result = withPhotoTimeout(detectNails(work, photo.current), 25000,
+          "손톱 인식이 지연됐어요. 손톱이 잘 보이는 사진으로 다시 시도해 주세요.").then(
           (found) => ({ found }),
           (error: unknown) => ({ error }),
         );
@@ -216,15 +314,15 @@ export default function FittingStudio() {
         colorRevealStart.current = found.length ? performance.now() : null;
         setMasks(found);
         setDetected(found.length);
-        if (found.length) detectedTimer.current = setTimeout(() => setDetected(null), 1500);
+        if (found.length) detectedTimer.current = setTimeout(() => setDetected(null), 750);
       } catch {
-        if (version === uploadVersion.current) setError("자동 인식을 실행할 수 없어요.");
+        if (version === uploadVersion.current) setError("손톱 인식을 완료하지 못했어요. 사진을 다시 선택해 주세요.");
       }
     } catch {
-      if (version === uploadVersion.current) setError("사진을 열 수 없어요. JPEG, PNG 또는 WebP 사진으로 다시 시도해 주세요.");
+      if (version === uploadVersion.current) setError("사진을 열지 못했어요. 앨범에서 JPEG, PNG 또는 WebP 사진으로 다시 시도해 주세요.");
     } finally {
       URL.revokeObjectURL(url);
-      if (version === uploadVersion.current) setBusy(false);
+      if (version === uploadVersion.current) { setScanning(false); setBusy(false); }
     }
   }
 
@@ -338,10 +436,10 @@ export default function FittingStudio() {
   }
 
   return (
-    <main className={monthly ? "design-choice nail-monthly" : designChoice ? "design-choice" : ready ? "mx-auto max-w-lg nail-fitting-surface px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6" : "nail-entry"}>
-      <header className={designChoice || monthly ? "design-choice-header grid grid-cols-[1fr_auto_1fr] items-center gap-2" : ready ? "grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1" : ""}>
+    <main className={monthly ? "design-choice nail-monthly" : designLayout ? "design-choice" : ready ? "mx-auto max-w-lg nail-fitting-surface px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6" : "nail-entry"}>
+      <header className={designLayout || monthly ? "design-choice-header grid grid-cols-[1fr_auto_1fr] items-center gap-2" : ready ? "grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1" : ""}>
         {ready && <button type="button" aria-label="이전 화면" disabled={busy} onClick={goBack} className="min-h-11 justify-self-start px-2 text-xl">←</button>}
-        {ready && <h1 className={designChoice || monthly ? "text-[18px] font-bold tracking-tight" : "text-xl font-semibold tracking-tight"}>{monthly ? "이달의 디자인" : completed ? "네일 피팅 완성" : artStep ? "아트 고르기" : chooseDesignMode && masks.length ? "디자인 고르기" : "손톱 크기 · 컬러"}</h1>}
+        {ready && <h1 className={designLayout || monthly ? "text-[18px] font-bold tracking-tight" : "text-xl font-semibold tracking-tight"}>{scanScreen ? "손톱 인식" : monthly ? "이달의 디자인" : completed ? "네일 피팅 완성" : artStep ? "아트 고르기" : chooseDesignMode && masks.length ? "디자인 고르기" : "손톱 크기 · 컬러"}</h1>}
         {monthly ? <button type="button" aria-label="디자인 전체보기" aria-expanded={monthlyExpanded} disabled={monthlyLoading}
           className="nail-glass nail-press grid size-11 place-items-center justify-self-end !border-[#E5E7EB]" onClick={() => setMonthlyExpanded(!monthlyExpanded)}>
           <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4">{[3,11].flatMap(x => [3,11].map(y => <rect key={x+":"+y} x={x} y={y} width="6" height="6" rx="1.4" />))}</svg>
@@ -378,7 +476,7 @@ export default function FittingStudio() {
         </div>
         <div className="grid gap-3">
           <button type="button" className="nail-press flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#191517] px-4 font-semibold text-white hover:bg-[#252023]"
-            onClick={() => { photoSourceDialog.current?.close(); cameraInput.current?.click(); }}>
+            onClick={openCamera}>
             <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M8 5.5 9.5 3.5h5L16 5.5h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
             카메라로 찍기
           </button>
@@ -389,11 +487,11 @@ export default function FittingStudio() {
           </button>
         </div>
       </dialog>
-      <section className={designChoice || monthly ? "design-choice-photo relative overflow-hidden" : ready ? "nail-preview-frame relative mt-3 overflow-hidden rounded-[22px]" : "nail-entry-hero"}>
+      <section className={designLayout || monthly ? "design-choice-photo relative overflow-hidden" : ready ? "nail-preview-frame relative mt-3 overflow-hidden rounded-[22px]" : "nail-entry-hero"}>
         <canvas
           ref={canvas}
           hidden={!ready}
-          className={designChoice || monthly ? "absolute inset-0 block h-full w-full" : ready ? "mx-auto block aspect-square w-full object-cover object-top" : "hidden"}
+          className={designLayout || monthly ? "absolute inset-0 block h-full w-full" : ready ? "mx-auto block aspect-square w-full object-cover object-top" : "hidden"}
           aria-label="손 사진 및 네일 미리보기"
         />
         {ready && artStep && !completed && !monthly && individual && !original && !reference && photo.current && (
@@ -413,7 +511,7 @@ export default function FittingStudio() {
             })}
           </svg>
         )}
-        {ready && !designChoice && (!monthly || (completed && !monthlyLoading)) && (
+        {ready && !designLayout && (!monthly || (completed && !monthlyLoading)) && (
             <button type="button" disabled={!masks.length || busy} aria-pressed={original}
               onClick={() => setOriginal(!original)}
               className={`absolute z-10 inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold shadow-sm disabled:opacity-40 ${monthly ? "nail-glass nail-press bottom-9 left-4 text-[#111]" : "bottom-3 left-3 bg-white/90 text-[#392a31]"}`}>
@@ -422,15 +520,7 @@ export default function FittingStudio() {
             </button>
         )}
         {monthlyLoading && <div role="status" className="nail-monthly-loading"><span>손톱에 입히는 중…</span></div>}
-        {ready && busy && (
-          <div className="pointer-events-none absolute inset-0" role="status">
-            {scanning && <div className="nail-scan-track"><div className="nail-scan-line" /></div>}
-            <span className="absolute left-3 top-3 rounded-full bg-black/75 px-3 py-1 text-sm text-white">{scanning ? "사진 스캔 중…" : "손톱을 찾는 중…"}</span>
-          </div>
-        )}
-        {ready && !monthly && !designChoice && !busy && detected !== null && detected > 0 && (
-          <span role="status" className="nail-result-enter pointer-events-none absolute left-3 top-3 rounded-full bg-black/75 px-3 py-1 text-sm text-white">자동 인식 {detected}개</span>
-        )}
+        {scanScreen && scanning && <div aria-hidden="true" className="pointer-events-none absolute inset-0"><div className="nail-scan-track"><div className="nail-scan-line" /></div></div>}
         {!ready && (
           <>
             <div role="img" aria-label="로즈 컬러를 입힌 다섯 손가락 예시" className="nail-entry-image" />
@@ -455,11 +545,25 @@ export default function FittingStudio() {
             {error && <p role="alert" className="mt-3 text-sm text-[#96364b]">{error}</p>}
           </section>
       )}
+      {(waitingForCamera || busy && !scanScreen) && (
+        <p role="status" className="mx-5 my-2 rounded-xl border border-[#F0DFE3] bg-[#FCF2F2] px-3 py-2 text-sm text-[#654650]">
+          {waitingForCamera ? "촬영 사진을 기다리는 중이에요. 돌아온 뒤에도 그대로라면 앨범에서 같은 사진을 골라 주세요."
+            : "사진을 받았어요. 여는 중이에요…"}
+        </p>
+      )}
       {ready && error && <p role="alert" className="mt-3 text-sm text-[#96364b]">{error}</p>}
 
       {ready && (
         <>
-          {monthly ? (
+          {scanScreen ? (
+            <section className="nail-mobile-sheet min-h-60" role="status">
+              <h2 className="flex items-center gap-2 text-xl font-bold">
+                {busy && <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-[#9e4b64] border-r-transparent motion-reduce:animate-none" />}
+                {!busy ? `손톱 ${detected}개를 찾았어요` : scanning ? "손톱을 찾는 중…" : "손톱 영역을 확인하는 중…"}
+              </h2>
+              <p className="mt-2 text-sm text-[#6b7280]">{busy ? "인식이 끝나면 디자인을 고를 수 있어요." : "곧 디자인을 고를 수 있어요."}</p>
+            </section>
+          ) : monthly ? (
             <section aria-label="이달의 디자인 목록" aria-busy={monthlyLoading}
               className={`nail-mobile-sheet nail-monthly-sheet ${monthlyExpanded ? "nail-monthly-sheet--expanded" : ""}`}>
               <button type="button" aria-label={monthlyExpanded ? "목록 접기" : "목록 펼치기"} aria-expanded={monthlyExpanded} disabled={monthlyLoading}
@@ -518,7 +622,13 @@ export default function FittingStudio() {
               {completed && designDraft === 0 && planAiFinish(masks.length) && (
                 <div className="mx-5 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#ead1da] bg-[#fff5f8] px-3 py-2">
                   <span className="text-sm font-semibold">AI로 자연스럽게 보정</span>
-                  <span className="shrink-0 text-xs text-[#84334e]">준비 중</span>
+                  <AiFinishPlanCheck visibleNails={masks.length} />
+                  {process.env.NEXT_PUBLIC_AI_FINISH_ENABLED === "1" && <AiFinishEdit key={designDraft}
+                    apply={async signal => {
+                      if (!photo.current) return;
+                      const result = await editSyrupNails(photo.current, masks, signal);
+                      if (!signal.aborted) { setCompleted(result); setOriginal(false); }
+                    }} />}
                 </div>
               )}
               {error && <p role="alert" className="px-5 pt-2 text-sm text-[#96364b]">{error}</p>}
